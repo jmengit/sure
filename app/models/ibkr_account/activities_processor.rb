@@ -22,10 +22,39 @@ class IbkrAccount::ActivitiesProcessor
 
   SUPPORTED_CASH_TRANSACTION_TYPES = [ "DEPOSITS/WITHDRAWALS", *CASH_TRANSACTION_LABELS.keys ].freeze
 
-  # Stocks and ETFs (STK), mutual funds (FUND) and bonds (BOND). Others are
-  # left out and reported (see capture_skipped_trade_types). A category added
-  # here must resolve its trades to the security its positions resolve to.
-  SUPPORTED_TRADE_ASSET_CATEGORIES = %w[STK FUND BOND].freeze
+  # Stocks and ETFs (STK), mutual funds (FUND), bonds (BOND) and listed
+  # options (OPT). Others are left out and reported (see
+  # capture_skipped_trade_types). A category added here must resolve its
+  # trades to the security its positions resolve to. Options are the exception:
+  # they have trade activity but no position in this importer (see
+  # process_trade), so their trades are booked as cash-only Trade entries and
+  # never as holdings.
+  SUPPORTED_TRADE_ASSET_CATEGORIES = %w[STK FUND BOND OPT].freeze
+
+  # Flex Trades notes/codes that mark an option position resolved without a
+  # trade, split on ";" and matched exactly as IBKR reports them (the codes
+  # are case-sensitive; see IBKR's Codes reference,
+  # https://ibkrguides.com/reportingreference/reportguide/codes_flex.htm).
+  # IBKR reports the option leg of an exercise, assignment or expiry at zero
+  # and the shares it delivers as a trade of their own; only a zero-cash leg is
+  # imported here, so the cash moves once, on the leg that carries it. The leg
+  # is a qty-zero Trade entry like any other option row. Anything else on an
+  # option row is a real trade and is priced as one.
+  OPTION_LIFECYCLE_CODES = {
+    "A" => :assignment,
+    "AEx" => :exercise,
+    "Ex" => :exercise,
+    "MEx" => :exercise,
+    "Ep" => :expiration,
+    "GEA" => :expiration_or_assignment
+  }.freeze
+
+  OPTION_LIFECYCLE_LABELS = {
+    assignment: "Assignment",
+    exercise: "Exercise",
+    expiration: "Expiration",
+    expiration_or_assignment: "Expiration or assignment"
+  }.freeze
 
   def initialize(ibkr_account)
     @ibkr_account = ibkr_account
@@ -40,10 +69,12 @@ class IbkrAccount::ActivitiesProcessor
 
     @failed_rows = []
     @skipped_trade_types = Hash.new(0)
+    @skipped_option_rows = Hash.new(0)
     trade_results = trades.map { |trade| process_trade(trade.with_indifferent_access) }
     trades_count = trade_results.count { |r| r[:imported] }
     fee_count    = trade_results.sum   { |r| r[:fees] }
     capture_skipped_trade_types
+    capture_skipped_option_rows
     capture_bond_unit_disagreements
 
     @cash_transactions = cash_transactions.map(&:with_indifferent_access)
@@ -67,6 +98,12 @@ class IbkrAccount::ActivitiesProcessor
     def process_trade(row)
       return { imported: false, fees: 0 } unless supported_trade?(row)
 
+      lifecycle = option_lifecycle_action(row)
+      if lifecycle && !option_lifecycle_cashless?(row)
+        @skipped_option_rows["#{OPTION_LIFECYCLE_LABELS[lifecycle]} with cash"] += 1
+        return { imported: false, fees: 0 }
+      end
+
       security = resolve_security(row)
       return { imported: false, fees: 0 } unless security
 
@@ -76,10 +113,30 @@ class IbkrAccount::ActivitiesProcessor
 
       quantity *= quantity_multiplier(row)
       native_price *= price_scale(row)
+      # The option leg of a resolution moves no cash: the premium was paid or
+      # received when the contract was traded, and what the event delivers is
+      # the stock leg's own trade. IBKR reports the leg at zero, and it is
+      # kept at zero even if a row carried a price, since the check above
+      # established that IBKR reports no cash for it.
+      native_price = BigDecimal("0") if lifecycle
 
       buy_sell = row[:buy_sell].to_s.upcase
       signed_quantity = buy_sell == "SELL" ? -quantity.abs : quantity.abs
       native_amount = buy_sell == "SELL" ? -(native_price * quantity.abs) : (native_price * quantity.abs)
+
+      # A listed option is imported as trade activity, not as a position. The
+      # Trade carries the contract and the premium per contract (native_price),
+      # but a quantity of zero: the codebase already defines a qty-zero trade
+      # as a cash-only event (dividends and interest use the same shape). It is
+      # therefore never replayed into a holding, its price never enters the
+      # holdings price cache, and its amount moves cash exactly once. The
+      # contract count is in the name; the amount is the cash IBKR reports.
+      option_trade = option?(row)
+      if option_trade
+        proceeds = parse_decimal(row[:proceeds])
+        native_amount = -proceeds if proceeds
+      end
+
       currency = extract_currency(row, fallback: @ibkr_account.currency)
       date = trade_date_for(row)
       external_id = "ibkr_trade_#{row[:trade_id]}"
@@ -101,14 +158,14 @@ class IbkrAccount::ActivitiesProcessor
         import_adapter.import_trade(
           external_id: external_id,
           security: security,
-          quantity: signed_quantity,
+          quantity: option_trade ? BigDecimal("0") : signed_quantity,
           price: native_price,
           amount: native_amount + fee,
           currency: currency,
           date: date,
-          name: build_trade_name(security.ticker, signed_quantity, unit: bond?(row) ? "units" : "shares"),
+          name: trade_name(row, security, signed_quantity, lifecycle),
           source: "ibkr",
-          activity_label: buy_sell == "SELL" ? "Sell" : "Buy",
+          activity_label: trade_activity_label(lifecycle, buy_sell),
           exchange_rate: parse_decimal(row[:fx_rate_to_base])&.to_f,
           fee: fee
         )
@@ -247,12 +304,48 @@ class IbkrAccount::ActivitiesProcessor
       "#{action} #{signed_quantity.abs} #{unit} of #{ticker}"
     end
 
+    # The name of a trade: an ordinary buy or sell in the unit the security is
+    # counted in, or the event that resolved an option contract. The event's
+    # leg is a zero-quantity activity row at zero cash, so "Sell 0.0 contracts"
+    # would say nothing about what happened.
+    def trade_name(row, security, signed_quantity, lifecycle)
+      return build_trade_name(security.ticker, signed_quantity, unit: quantity_unit(row)) unless lifecycle
+
+      contracts = signed_quantity.abs
+      contracts = contracts.to_i if contracts.frac.zero?
+      unit = contracts == 1 ? "contract" : "contracts"
+      "#{OPTION_LIFECYCLE_LABELS[lifecycle]} of #{contracts} #{unit} of #{security.ticker}"
+    end
+
+    def quantity_unit(row)
+      return "units" if bond?(row)
+      return "contracts" if option?(row)
+
+      "shares"
+    end
+
+    # The premium on a contract's fill is a buy or a sell of that contract.
+    # The leg that resolves it is neither: no cash changes hands on it, and
+    # the label follows the option activity model the other providers use.
+    def trade_activity_label(lifecycle, buy_sell)
+      return "Other" if lifecycle
+
+      buy_sell == "SELL" ? "Sell" : "Buy"
+    end
+
     def supported_trade?(row)
       category = asset_category(row)
       unless SUPPORTED_TRADE_ASSET_CATEGORIES.include?(category)
         # A currency conversion (CASH) is not a position; its two legs are
         # already in IBKR's cash and balance, so it is not reported.
         @skipped_trade_types[category.presence || "unknown"] += 1 unless category == "CASH"
+        return false
+      end
+
+      # A contract's value and cash are meaningless without its multiplier, so
+      # the row is left out rather than counted at a guessed 100.
+      if option?(row) && option_multiplier(row).nil?
+        @skipped_option_rows["No multiplier"] += 1
         return false
       end
 
@@ -363,6 +456,60 @@ class IbkrAccount::ActivitiesProcessor
         family: @ibkr_account.ibkr_item&.family,
         metadata: { ibkr_account_id: @ibkr_account.id, skipped_trade_types: @skipped_trade_types }
       )
+    end
+
+    # An option row left out because importing it would have booked a value or
+    # a cash movement IBKR did not report: the row has no multiplier, or it
+    # resolves a contract while carrying cash whose meaning (a cash-settled
+    # contract) this import does not model. The balance is IBKR's NAV either
+    # way, but the ledger is missing the row, so it is reported rather than
+    # silently dropped.
+    def capture_skipped_option_rows
+      return if @skipped_option_rows.empty?
+
+      DebugLogEntry.capture(
+        category: "provider_sync",
+        level: "warn",
+        message: "Skipped IBKR option rows that could not be imported safely",
+        source: self.class.name,
+        provider_key: "ibkr",
+        account_provider: @ibkr_account.account_provider,
+        family: @ibkr_account.ibkr_item&.family,
+        metadata: { ibkr_account_id: @ibkr_account.id, skipped_option_rows: @skipped_option_rows }
+      )
+    end
+
+    # The lifecycle event an option trade's notes/codes name, or nil for a
+    # fill. IBKR writes them to `notes` on a Flex trade (and `code` on some
+    # sections), separated by ";" and case-sensitive: Ex is exercise, Ep an
+    # expired position, A assignment. Only exact tokens are read, so a closing
+    # trade ("C") is not mistaken for one.
+    def option_lifecycle_action(row)
+      return nil unless option?(row)
+
+      codes = [ row[:notes], row[:code] ].compact.join(";").split(";").map(&:strip)
+      codes.filter_map { |code| OPTION_LIFECYCLE_CODES[code] }.first
+    end
+
+    # Whether IBKR reports no cash for a lifecycle leg. Proceeds and trade
+    # money are the row's cash and value without commission; the commission
+    # itself is booked once, as the trade's fee. The first figure IBKR reports
+    # decides; the quoted price is the fallback for a row that carries
+    # neither. A row that reports cash here is a cash-settled contract or one
+    # IBKR priced some other way, and is not imported: booking the stock leg
+    # and guessing the option leg's cash would count the event twice or at the
+    # wrong amount.
+    def option_lifecycle_cashless?(row)
+      %i[proceeds trade_money].each do |key|
+        value = row[key]
+        next if value.blank?
+
+        amount = parse_decimal(value)
+        return amount.present? && amount.zero?
+      end
+
+      price = parse_decimal(row[:trade_price])
+      price.present? && price.zero?
     end
 
     def build_cash_transaction_name(row, label, security = nil)

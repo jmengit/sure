@@ -31,6 +31,10 @@ module IbkrAccount::DataHelpers
   # valued at IBKR's mark and trade prices. The reason says which flow set it.
   BOND_OFFLINE_REASON = "ibkr_bond"
 
+  # Flex options are activity-only: the security identifies the contract,
+  # not a position to price.
+  OPTION_OFFLINE_REASON = "ibkr_option"
+
   private
 
     def parse_decimal(value)
@@ -81,6 +85,7 @@ module IbkrAccount::DataHelpers
     def resolve_security(row)
       data = row.with_indifferent_access
       return resolve_bond_security(data) if bond?(data)
+      return resolve_option_security(data) if option?(data)
 
       ticker = data[:symbol].to_s.strip.upcase
       return nil if ticker.blank?
@@ -115,22 +120,47 @@ module IbkrAccount::DataHelpers
       asset_category(row) == "BOND"
     end
 
+    def option?(row)
+      asset_category(row) == "OPT"
+    end
+
+    # The number of underlying shares one contract covers, as IBKR reports it
+    # on the row. Nil when the row has no usable one: a contract's value and
+    # cash are meaningless without it, so the row is left out rather than
+    # guessed at 100, which mini and adjusted contracts do not follow.
+    def option_multiplier(row)
+      return nil unless option?(row)
+
+      multiplier = parse_decimal(row.with_indifferent_access[:multiplier])
+      multiplier if multiplier&.finite? && multiplier.positive?
+    end
+
     # What one unit of the row's quantity counts as in Sure: a bond's face
-    # value counts per 100 face, anything else as IBKR reports it.
+    # value counts per 100 face. Everything else uses the quantity IBKR reports.
     def quantity_multiplier(row)
       bond?(row) ? BOND_MULTIPLIER : BigDecimal("1")
     end
 
-    # What a bond row's quoted price is multiplied by so that quantity x price
-    # x 0.01 is the value the row reports (positionValue for a position,
-    # proceeds or tradeMoney for a trade): 1 for a row quoted per 100 face, 100
-    # for one quoted per unit, the index ratio or pool factor for a principal-
-    # adjusted bond. Accrued interest is booked as its own cash row (see the
-    # fixture), and the trade and position values are taken to be clean, so the
-    # quoted price is not moved by it. If a value does include some, it is
-    # carried into the price, a small deviation. 1 for a row with no usable
-    # value, and for anything but a bond.
+    # What a row's quoted price is multiplied by so that quantity x price is
+    # the value the row reports (positionValue for a position, proceeds or
+    # tradeMoney for a trade).
+    #
+    # A bond's quoted price is per 100 face, or per unit for some issues: 1
+    # for one quoted per 100 face, 100 for one quoted per unit, the index
+    # ratio or pool factor for a principal-adjusted bond. Accrued interest is
+    # booked as its own cash row (see the fixture), and the trade and position
+    # values are taken to be clean, so the quoted price is not moved by it. If
+    # a value does include some, it is carried into the price, a small
+    # deviation. 1 for a bond row with no usable value.
+    #
+    # An option is quoted per underlying share while its Trade activity is
+    # counted in contracts for its name and cash, so the figure stored on the
+    # trade is the premium one contract costs. It is activity detail, never a
+    # holding price: there is no option holding. 1 for an option row without a
+    # usable multiplier (it is not imported; see option_multiplier), and for
+    # anything that is neither.
     def price_scale(row)
+      return option_multiplier(row) || BigDecimal("1") if option?(row)
       return BigDecimal("1") unless bond?(row)
 
       data = row.with_indifferent_access
@@ -192,6 +222,34 @@ module IbkrAccount::DataHelpers
           name: data[:description].to_s.strip.presence || data[:symbol].to_s.strip.upcase,
           offline: true,
           offline_reason: BOND_OFFLINE_REASON
+        )
+      end
+    rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique
+      Security.find_by(ticker: ticker)
+    end
+
+    # The ticker an option's rows are tracked under: the OCC contract symbol
+    # IBKR reports, which carries the underlying, expiry, strike and right and
+    # so names the contract by itself. Unlike a bond's it needs no contract id
+    # to keep two instruments apart; a symbol is unique to its contract.
+    def option_ticker(row)
+      symbol = row.with_indifferent_access[:symbol].to_s.strip.upcase
+      symbol.presence
+    end
+
+    # Securities are global. Reuse an existing row without changing its
+    # pricing policy for other accounts, and isolate a concurrent create
+    # in a savepoint.
+    def resolve_option_security(data)
+      ticker = option_ticker(data)
+      return nil if ticker.blank?
+
+      Security.find_by(ticker: ticker) || Security.transaction(requires_new: true) do
+        Security.create!(
+          ticker: ticker,
+          name: data[:description].to_s.strip.presence || ticker,
+          offline: true,
+          offline_reason: OPTION_OFFLINE_REASON
         )
       end
     rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique

@@ -2,7 +2,8 @@ require "test_helper"
 
 # A statement holding a stock, a mutual fund, a bond, a long option and a short
 # stock (test/fixtures/files/ibkr/flex_statement_funds_bonds.xml), run through
-# the parser and the processor the way a sync runs it.
+# the parser and the processor the way a sync runs it. The option is activity
+# only; the other positions are holdings.
 class IbkrAccount::FundsAndBondsTest < ActiveSupport::TestCase
   BOND_TICKER = "BOND:SURCO 3 1/2 06/15/30:900003".freeze
 
@@ -87,9 +88,10 @@ class IbkrAccount::FundsAndBondsTest < ActiveSupport::TestCase
     holdings_value = @account.holdings.where(date: @report_date).sum(:amount)
     assert_equal BigDecimal("14350"), holdings_value
 
-    # What is left of the balance is IBKR's cash plus the skipped long call
-    # (+300) and short stock (-500).
-    assert_equal BigDecimal("1000") + 300 - 500, @account.balance - holdings_value
+    # What is left of the balance is IBKR's cash minus the skipped short stock
+    # (-500) plus the option value the balance still includes (+300). The
+    # option is activity only, so its 300 is not in the holdings.
+    assert_equal BigDecimal("1000") - 500 + 300, @account.balance - holdings_value
   end
 
   test "a bond is its own offline security, not a listed one sharing its symbol" do
@@ -498,26 +500,25 @@ class IbkrAccount::FundsAndBondsTest < ActiveSupport::TestCase
     assert_equal Security.find_by!(ticker: "BOND:SURCO 3 1/2 06/15/30:900003").id, entry.entryable.extra["security_id"]
   end
 
-  test "positions and trades of unsupported types are reported, one entry each" do
-    assert_difference -> { DebugLogEntry.where(provider_key: "ibkr").count }, 2 do
+  test "positions of unsupported types are reported, one entry each" do
+    assert_difference -> { DebugLogEntry.where(provider_key: "ibkr").count }, 1 do
       process!
     end
 
     positions = DebugLogEntry.find_by!(provider_key: "ibkr", message: "Skipped IBKR positions of unsupported types")
     assert_equal "warn", positions.level
     assert_equal @family, positions.family
-    assert_equal({ "OPT" => 1, "STK Short" => 1 }, positions.metadata["skipped_position_types"])
+    assert_equal({ "STK Short" => 1 }, positions.metadata["skipped_position_types"])
 
-    trades = DebugLogEntry.find_by!(provider_key: "ibkr", message: "Skipped IBKR trades of unsupported types")
-    assert_equal({ "OPT" => 1 }, trades.metadata["skipped_trade_types"])
-
-    assert_nil @account.entries.find_by(external_id: "ibkr_trade_9103")
-    assert_nil Security.find_by(ticker: "SURETST 260619C00110000")
+    # The option trade is a type the importer now takes; the currency
+    # conversion (CASH) is not reported, as its legs are already in cash.
+    assert_nil DebugLogEntry.find_by(provider_key: "ibkr", message: "Skipped IBKR trades of unsupported types")
+    assert_not_nil @account.entries.find_by(external_id: "ibkr_trade_9103")
+    assert_not_nil Security.find_by(ticker: "SURETST 260619C00110000")
   end
 
   test "a statement with only supported positions and trades reports nothing" do
-    @statement[:open_positions].reject! { |row| row["asset_category"] == "OPT" || row["side"] == "Short" }
-    @statement[:trades].reject! { |row| row["asset_category"] == "OPT" }
+    @statement[:open_positions].reject! { |row| row["side"] == "Short" }
 
     assert_no_difference -> { DebugLogEntry.where(provider_key: "ibkr").count } do
       process!

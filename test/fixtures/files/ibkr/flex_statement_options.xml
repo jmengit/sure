@@ -1,0 +1,35 @@
+<FlexQueryResponse queryName="Sure Test" type="AF">
+  <FlexStatements count="1">
+    <FlexStatement accountId="U0000077" fromDate="2026-04-01" toDate="2026-06-01" whenGenerated="2026-06-01;12:00:00">
+      <AccountInformation accountId="U0000077" currency="USD" />
+      <ChangeInPositionValues>
+        <ChangeInPositionValue accountId="U0000077" currency="BASE_SUMMARY" assetCategory="STK" endOfPeriodValue="12000.00" />
+        <ChangeInPositionValue accountId="U0000077" currency="BASE_SUMMARY" assetCategory="OPT" endOfPeriodValue="1000.00" />
+      </ChangeInPositionValues>
+      <CashReport>
+        <CashReportCurrency currency="BASE_SUMMARY" endingCash="5000.00" />
+        <CashReportCurrency currency="USD" endingCash="5000.00" />
+      </CashReport>
+      <EquitySummaryInBase>
+        <EquitySummaryByReportDateInBase currency="USD" reportDate="2026-06-01" cash="5000.00" stock="12000.00" options="1000.00" total="18000.00" />
+      </EquitySummaryInBase>
+      <OpenPositions>
+        <OpenPosition assetCategory="STK" conid="265598" securityID="US0378331005" securityIDType="ISIN" symbol="AAPL" description="APPLE INC" position="50" multiplier="1" markPrice="240.00" positionValue="12000.00" currency="USD" fxRateToBase="1" costBasisPrice="200.00" costBasisMoney="10000.00" reportDate="2026-06-01" side="Long" />
+        <OpenPosition assetCategory="OPT" conid="700001" securityID="" securityIDType="" symbol="AAPL  260918C00200000" description="AAPL 18SEP26 200 C" position="2" multiplier="100" markPrice="6.00" positionValue="1200.00" currency="USD" fxRateToBase="1" costBasisPrice="4.50" costBasisMoney="900.00" reportDate="2026-06-01" side="Long" />
+        <OpenPosition assetCategory="OPT" conid="700003" securityID="" securityIDType="" symbol="AAPL  260918C00260000" description="AAPL 18SEP26 260 C" position="-1" multiplier="100" markPrice="2.00" positionValue="-200.00" currency="USD" fxRateToBase="1" costBasisPrice="1.50" costBasisMoney="-150.00" reportDate="2026-06-01" side="Short" />
+      </OpenPositions>
+      <Trades>
+        <Trade assetCategory="OPT" tradeID="8001" transactionID="8001a" conid="700001" symbol="AAPL  260918C00200000" description="AAPL 18SEP26 200 C" quantity="4" multiplier="100" tradePrice="4.50" proceeds="-1800.00" currency="USD" fxRateToBase="1" buySell="BUY" tradeDate="2026-04-15" ibCommission="-1.80" ibCommissionCurrency="USD" openCloseIndicator="O" notes="O" />
+        <Trade assetCategory="OPT" tradeID="8002" transactionID="8002a" conid="700001" symbol="AAPL  260918C00200000" description="AAPL 18SEP26 200 C" quantity="-1" multiplier="100" tradePrice="7.00" proceeds="700.00" currency="USD" fxRateToBase="1" buySell="SELL" tradeDate="2026-05-20" ibCommission="-0.45" ibCommissionCurrency="USD" openCloseIndicator="C" notes="C" />
+        <Trade assetCategory="OPT" tradeID="8003" transactionID="8003a" conid="700001" symbol="AAPL  260918C00200000" description="AAPL 18SEP26 200 C" quantity="-1" multiplier="100" tradePrice="0.00" proceeds="0.00" currency="USD" fxRateToBase="1" buySell="SELL" tradeDate="2026-06-01" ibCommission="0" ibCommissionCurrency="USD" openCloseIndicator="C" notes="Ex" />
+        <Trade assetCategory="STK" tradeID="8004" transactionID="8004a" conid="265598" symbol="AAPL" description="APPLE INC" quantity="100" multiplier="1" tradePrice="200.00" proceeds="-20000.00" currency="USD" fxRateToBase="1" buySell="BUY" tradeDate="2026-06-01" ibCommission="-1.00" ibCommissionCurrency="USD" openCloseIndicator="O" notes="Ex" />
+        <Trade assetCategory="OPT" tradeID="8005" transactionID="8005a" conid="700002" symbol="AAPL  260515P00180000" description="AAPL 15MAY26 180 P" quantity="1" multiplier="100" tradePrice="2.00" proceeds="-200.00" currency="USD" fxRateToBase="1" buySell="BUY" tradeDate="2026-04-01" ibCommission="-0.60" ibCommissionCurrency="USD" openCloseIndicator="O" notes="O" />
+        <Trade assetCategory="OPT" tradeID="8006" transactionID="8006a" conid="700002" symbol="AAPL  260515P00180000" description="AAPL 15MAY26 180 P" quantity="-1" multiplier="100" tradePrice="0.00" proceeds="0.00" currency="USD" fxRateToBase="1" buySell="SELL" tradeDate="2026-05-15" ibCommission="0" ibCommissionCurrency="USD" openCloseIndicator="C" notes="Ep" />
+        <Trade assetCategory="OPT" tradeID="8007" transactionID="8007a" conid="700003" symbol="AAPL  260918C00260000" description="AAPL 18SEP26 260 C" quantity="-1" multiplier="100" tradePrice="3.00" proceeds="300.00" currency="USD" fxRateToBase="1" buySell="SELL" tradeDate="2026-04-10" ibCommission="-0.55" ibCommissionCurrency="USD" openCloseIndicator="O" notes="O" />
+        <Trade assetCategory="OPT" tradeID="8008" transactionID="8008a" conid="700004" symbol="AAPL  260515C00190000" description="AAPL 15MAY26 190 C" quantity="-1" multiplier="100" tradePrice="2.50" proceeds="250.00" currency="USD" fxRateToBase="1" buySell="SELL" tradeDate="2026-04-20" ibCommission="-0.50" ibCommissionCurrency="USD" openCloseIndicator="O" notes="O" />
+        <Trade assetCategory="OPT" tradeID="8009" transactionID="8009a" conid="700004" symbol="AAPL  260515C00190000" description="AAPL 15MAY26 190 C" quantity="1" multiplier="100" tradePrice="0.00" proceeds="0.00" currency="USD" fxRateToBase="1" buySell="BUY" tradeDate="2026-05-15" ibCommission="0" ibCommissionCurrency="USD" openCloseIndicator="C" notes="A" />
+        <Trade assetCategory="STK" tradeID="8010" transactionID="8010a" conid="265598" symbol="AAPL" description="APPLE INC" quantity="-100" multiplier="1" tradePrice="190.00" proceeds="19000.00" currency="USD" fxRateToBase="1" buySell="SELL" tradeDate="2026-05-15" ibCommission="-1.20" ibCommissionCurrency="USD" openCloseIndicator="C" notes="A" />
+      </Trades>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>

@@ -52,6 +52,11 @@ class Security::HealthChecker
   def run_check
     Rails.logger.info("Running health check for #{security.ticker}")
 
+    # Activity-only Flex contracts are intentionally offline, not candidates
+    # for automatic recovery. Securities shared with a quoting provider retain
+    # their existing state and are not covered by this reason.
+    return if security.offline? && security.offline_reason == IbkrAccount::DataHelpers::OPTION_OFFLINE_REASON
+
     # Nothing to check — either no provider is assigned, or the assigned
     # provider is currently disabled/unavailable (Setting.enabled_securities_providers).
     # This is NOT a fetch failure: counting it as one would eventually overwrite

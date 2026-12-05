@@ -6,7 +6,14 @@ class IbkrAccount::HoldingsProcessor
   # at Paxos) and CMDTY (spot metals) have no listing to resolve against and
   # carry no securityID, so they are tracked under a namespace of their own.
   # Anything else is left out and reported (see capture_skipped_positions):
-  # Sure has no model for a short position or for a derivative's contract.
+  # Sure has no model for a short position, and futures and their options
+  # (FOP) need contract semantics it does not have.
+  #
+  # Listed options (OPT) are not positions here at all. They are imported as
+  # trade activity only (see ActivitiesProcessor): no option holding is
+  # synthesized, so nothing values a contract at its premium or at a mark this
+  # importer does not have. An option position row is expected and ignored;
+  # its trades still arrive.
   UNLISTED_ASSET_CATEGORIES = %w[CRYPTO CMDTY].freeze
   SUPPORTED_ASSET_CATEGORIES = (%w[STK FUND BOND] + UNLISTED_ASSET_CATEGORIES).freeze
 
@@ -55,6 +62,12 @@ class IbkrAccount::HoldingsProcessor
     def grouped_positions
       Array(@ibkr_account.raw_holdings_payload).each_with_object({}) do |position, groups|
         data = position.with_indifferent_access
+        # A listed option is activity, not a position: its trades are imported
+        # as cash-only Trade entries (see ActivitiesProcessor), and a holding
+        # built from this row would be valued from a premium or a mark this
+        # importer does not trust. Skip it without reporting an unsupported
+        # position; it is the documented shape of this import.
+        next if option?(data)
         next if unsupported_kind?(data)
         next unless supported_position?(data)
 
