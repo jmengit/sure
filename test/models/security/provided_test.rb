@@ -629,4 +629,64 @@ class Security::ProvidedTest < ActiveSupport::TestCase
     assert_equal "IE00B579F325", results.first.to_combobox_option.isin
     assert_nil results.last.to_combobox_option.isin
   end
+
+  # --- listed option contracts ---
+
+  test "find_or_fetch_price skips a listed option contract the provider does not quote" do
+    security = Security.create!(ticker: "AAPL  260116C00200000")
+    provider = mock("provider")
+    provider.stubs(:supports_symbol?).with(security.ticker).returns(false)
+    provider.expects(:fetch_security_price).never
+    security.stubs(:price_data_provider).returns(provider)
+
+    result = nil
+    assert_no_difference "DebugLogEntry.count" do
+      result = security.find_or_fetch_price(date: 5.days.ago.to_date)
+    end
+
+    assert_nil result
+  end
+
+  test "find_or_fetch_price returns a stored price for a listed option contract without a request" do
+    security = Security.create!(ticker: "AAPL  260116C00200000")
+    price = Security::Price.create!(security: security, date: Date.current, price: 3.25, currency: "USD")
+
+    provider = mock("provider")
+    provider.expects(:fetch_security_price).never
+    security.stubs(:price_data_provider).returns(provider)
+
+    assert_equal price, security.find_or_fetch_price(date: Date.current)
+  end
+
+  test "import_provider_details skips a listed option contract the provider does not quote" do
+    security = Security.create!(ticker: "AAPL  260116C00200000")
+    provider = mock("provider")
+    provider.stubs(:supports_symbol?).with(security.ticker).returns(false)
+    provider.expects(:fetch_security_info).never
+    security.stubs(:price_data_provider).returns(provider)
+
+    assert_no_difference "DebugLogEntry.count" do
+      security.import_provider_details
+    end
+  end
+
+  test "find_or_fetch_price resumes for a listed option contract after the provider changes" do
+    security = Security.create!(ticker: "AAPL  260116C00200000", price_provider: "yahoo_finance")
+    provider = mock("provider")
+    provider.stubs(:supports_symbol?).with(security.ticker).returns(true)
+    provider.stubs(:fetch_security_price).returns(provider_success_response(
+      Provider::SecurityConcept::Price.new(
+        symbol: security.ticker,
+        date: Date.current,
+        price: 2.5,
+        currency: "USD",
+        exchange_operating_mic: nil
+      )
+    ))
+    Security.stubs(:provider_for).with("yahoo_finance").returns(provider)
+
+    price = security.find_or_fetch_price(date: Date.current)
+
+    assert_equal 2.5, price.price
+  end
 end

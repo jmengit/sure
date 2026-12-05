@@ -61,6 +61,11 @@ class Security::HealthChecker
     # Settings::HostingsController#update stop finding this security.
     return if provider.blank?
 
+    # A symbol the provider cannot quote at all (e.g. TwelveData and listed
+    # option contracts) is not a fetch failure: skip the check instead of
+    # spending a request and eventually marking the security offline.
+    return unless security.provider_supports_symbol?(provider)
+
     if latest_provider_price
       handle_success
     else

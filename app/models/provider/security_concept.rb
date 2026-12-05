@@ -37,4 +37,11 @@ module Provider::SecurityConcept
   def max_history_days
     nil # nil means no known limit
   end
+
+  # Whether the provider's security endpoints cover the given symbol at all.
+  # Providers that exclude a whole instrument class override this so callers
+  # can skip the symbol without spending a request or recording a failure.
+  def supports_symbol?(symbol)
+    true
+  end
 end

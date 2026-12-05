@@ -428,4 +428,97 @@ class Provider::TwelveDataTest < ActiveSupport::TestCase
     # prices, the EUR pair, the ZZZ pair and its cross fallback, then search
     assert_equal [ 60, 60, 60, 60, 20 ], timeouts
   end
+
+  # ================================
+  #      Listed option contracts
+  # ================================
+
+  # TwelveData's stock quote endpoints cover the underlying only, so OCC
+  # option symbols must be refused before any request is sent.
+  test "recognizes OCC listed option contract symbols" do
+    [
+      "AAPL  260116C00200000",
+      "AAPL  260116P00200000",
+      "AAPL  200116C00200000", # expired/closed contract
+      "AAPL260116C00200000",
+      "AAPL7 260116C00200000",
+      "SURETST 260619C00110000",
+      "A     260116C00005000"
+    ].each do |symbol|
+      assert Provider::TwelveData.option_contract_symbol?(symbol), "expected #{symbol} to be an option contract"
+      assert_not @provider.supports_symbol?(symbol), "expected #{symbol} to be unsupported"
+    end
+  end
+
+  test "does not treat ordinary securities as listed option contracts" do
+    [ "AAPL", "BRK.B", "BRK-B", "SAP.DE", "BTC/USD", "EUR/USD", "VTI", "7203", "005930", "ABCDEF" ].each do |symbol|
+      assert_not Provider::TwelveData.option_contract_symbol?(symbol), "expected #{symbol} not to be an option contract"
+      assert @provider.supports_symbol?(symbol), "expected #{symbol} to be supported"
+    end
+  end
+
+  test "the option contract skip is TwelveData-specific" do
+    assert Provider::YahooFinance.new.supports_symbol?("AAPL  260116C00200000")
+  end
+
+  test "ordinary securities still fetch their profile" do
+    stub_request(:get, %r{\Ahttps://api\.twelvedata\.com/profile})
+      .to_return(status: 200, body: { "name" => "Apple Inc.", "website" => "https://apple.com", "description" => "iPhone", "type" => "Common Stock" }.to_json)
+    stub_request(:get, %r{\Ahttps://api\.twelvedata\.com/logo})
+      .to_return(status: 200, body: { "url" => "https://logo.example/apple.png" }.to_json)
+    @provider.stubs(:throttle_request)
+
+    result = @provider.fetch_security_info(symbol: "AAPL", exchange_operating_mic: "XNAS")
+
+    assert result.success?
+    assert_equal "Apple Inc.", result.data.name
+    assert_equal "https://logo.example/apple.png", result.data.logo_url
+  end
+
+  test "listed option contract history is refused without an API request" do
+    @provider.expects(:throttle_request).never
+    @provider.expects(:client).never
+
+    result = @provider.fetch_security_prices(
+      symbol: "AAPL  260116C00200000",
+      exchange_operating_mic: "XNAS",
+      start_date: Date.new(2026, 1, 1),
+      end_date: Date.new(2026, 1, 31)
+    )
+
+    assert_not result.success?
+    assert_instance_of Provider::TwelveData::UnsupportedSymbolError, result.error
+    assert_equal :unsupported_symbol, result.error.failure_code
+  end
+
+  test "listed option contract single-date lookup is refused without an API request" do
+    @provider.expects(:throttle_request).never
+    @provider.expects(:client).never
+
+    result = @provider.fetch_security_price(
+      symbol: "AAPL  260116C00200000",
+      exchange_operating_mic: "XNAS",
+      date: Date.new(2026, 1, 20)
+    )
+
+    assert_not result.success?
+    assert_instance_of Provider::TwelveData::UnsupportedSymbolError, result.error
+  end
+
+  test "listed option contract profile is refused without an API request" do
+    @provider.expects(:throttle_request).never
+    @provider.expects(:client).never
+
+    result = @provider.fetch_security_info(symbol: "AAPL  260116C00200000", exchange_operating_mic: "XNAS")
+
+    assert_not result.success?
+    assert_instance_of Provider::TwelveData::UnsupportedSymbolError, result.error
+    assert_equal :unsupported_symbol, result.error.failure_code
+  end
+
+  test "default_error_transformer preserves UnsupportedSymbolError" do
+    error = Provider::TwelveData::UnsupportedSymbolError.new("not quoted", failure_code: :unsupported_symbol)
+
+    assert_same error, @provider.send(:default_error_transformer, error)
+  end
 end

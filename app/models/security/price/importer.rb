@@ -22,6 +22,12 @@ class Security::Price::Importer
   # Constructs a daily series of prices for a single security over the date range.
   # Returns the number of rows upserted.
   def import_provider_prices
+    # A provider that cannot quote the symbol at all (e.g. TwelveData and
+    # listed option contracts) answers every history request with an error, so
+    # skip it rather than logging a failure on every sync. Stored prices are
+    # left untouched.
+    return 0 unless security.provider_supports_symbol?(security_provider)
+
     if !clear_cache && all_prices_exist?
       Rails.logger.info("No new prices to sync for #{security.ticker} between #{start_date} and #{end_date}, skipping")
       return 0

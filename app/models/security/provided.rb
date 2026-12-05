@@ -259,6 +259,15 @@ module Security::Provided
     :ok
   end
 
+  # Whether the given provider can quote this security's ticker at all.
+  # Providers that exclude an instrument class (e.g. TwelveData and listed
+  # option contracts) say so, letting callers skip a request that can only
+  # fail instead of logging or counting it as a fetch failure. A provider
+  # without the capability (e.g. a test double) is assumed to support it.
+  def provider_supports_symbol?(provider)
+    provider.present? && (!provider.respond_to?(:supports_symbol?) || provider.supports_symbol?(ticker))
+  end
+
   def find_or_fetch_price(date: Date.current, cache: true)
     price = prices.find_by(date: date)
 
@@ -270,6 +279,7 @@ module Security::Provided
     # Make sure we have a data provider before fetching
     provider = price_data_provider
     return nil unless provider.present?
+    return nil unless provider_supports_symbol?(provider)
     response = provider.fetch_security_price(
       symbol: ticker,
       exchange_operating_mic: exchange_operating_mic,
@@ -309,17 +319,24 @@ module Security::Provided
   private :log_failed_price_fetch
 
   def import_provider_details(clear_cache: false)
-    unless price_data_provider.present?
+    provider = price_data_provider
+
+    unless provider.present?
       Rails.logger.warn("No provider configured for Security.import_provider_details")
       return
     end
+
+    # A provider that cannot quote the symbol at all (e.g. TwelveData and
+    # listed option contracts) answers every /profile request with an error,
+    # so skip it instead of logging a failure on every sync.
+    return unless provider_supports_symbol?(provider)
 
     # Price-provider metadata (name/website/logo). Skip the refetch only when we
     # already have a name plus a logo or website. This gate must be evaluated
     # before any brand-logo enrichment, otherwise setting logo_url first would
     # trip it and skip website_url backfill from providers that return links.
     unless self.name.present? && (self.logo_url.present? || self.website_url.present?) && !clear_cache
-      response = price_data_provider.fetch_security_info(
+      response = provider.fetch_security_info(
         symbol: ticker,
         exchange_operating_mic: exchange_operating_mic
       )
@@ -333,13 +350,13 @@ module Security::Provided
         attrs[:website_url] = response.data.links   if response.data.links.present?
         update(attrs) if attrs.any?
       else
-        Rails.logger.warn("Failed to fetch security info for #{ticker} from #{price_data_provider.class.name}: #{response.error.message}")
+        Rails.logger.warn("Failed to fetch security info for #{ticker} from #{provider.class.name}: #{response.error.message}")
         DebugLogEntry.capture(
           category: "security_metadata_fetch",
           level: "warn",
           message: "Failed to get security info",
           source: self.class.name,
-          provider: price_data_provider,
+          provider: provider,
           metadata: {
             security_id: self.id,
             ticker: ticker,

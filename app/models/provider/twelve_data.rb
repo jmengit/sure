@@ -8,6 +8,16 @@ class Provider::TwelveData < Provider
   InvalidSecurityPriceError = Class.new(Error)
   RateLimitError = Class.new(Error)
 
+  # TwelveData quotes the underlying security only; listed option contracts are
+  # not part of its catalogue. Asking anyway spends a shared credit and returns
+  # an error, so callers skip these symbols before making a request.
+  UnsupportedSymbolError = Class.new(Error)
+
+  # OCC option contract symbols: an alphanumeric root, optional space padding
+  # (which some brokers omit), a six-digit YYMMDD expiration, a C/P flag and an
+  # eight-digit strike in thousandths ("AAPL  260116C00200000").
+  OCC_OPTION_SYMBOL = /\A[A-Z0-9]{1,9}[ ]{0,5}\d{6}[CP]\d{8}\z/i
+
   # Minimum delay between requests to avoid rate limiting (in seconds)
   MIN_REQUEST_INTERVAL = 1.0
 
@@ -30,6 +40,12 @@ class Provider::TwelveData < Provider
     return nil if error_message.blank?
     match = error_message.match(PLAN_UPGRADE_PATTERN)
     match ? match[1] : nil
+  end
+
+  # Returns true for a listed option contract in OCC symbology, which is not a
+  # security TwelveData's stock endpoints can quote.
+  def self.option_contract_symbol?(symbol)
+    OCC_OPTION_SYMBOL.match?(symbol.to_s.strip)
   end
 
   def initialize(api_key)
@@ -148,6 +164,13 @@ class Provider::TwelveData < Provider
   #           Securities
   # ================================
 
+  # TwelveData's quote and profile endpoints do not cover listed option
+  # contracts, so callers skip them instead of spending a shared credit on a
+  # request that can only fail.
+  def supports_symbol?(symbol)
+    !self.class.option_contract_symbol?(symbol)
+  end
+
   def search_securities(symbol, country_code: nil, exchange_operating_mic: nil)
     with_provider_response do
       throttle_request
@@ -182,6 +205,8 @@ class Provider::TwelveData < Provider
   end
 
   def fetch_security_info(symbol:, exchange_operating_mic:)
+    return unsupported_symbol_response(symbol) unless supports_symbol?(symbol)
+
     with_provider_response do
       throttle_request
       response = client.get("#{base_url}/profile") do |req|
@@ -214,6 +239,8 @@ class Provider::TwelveData < Provider
   end
 
   def fetch_security_price(symbol:, exchange_operating_mic: nil, date:)
+    return unsupported_symbol_response(symbol) unless supports_symbol?(symbol)
+
     with_provider_response do
       historical_data = fetch_security_prices(symbol:, exchange_operating_mic:, start_date: date, end_date: date)
 
@@ -225,6 +252,8 @@ class Provider::TwelveData < Provider
   end
 
   def fetch_security_prices(symbol:, exchange_operating_mic: nil, start_date:, end_date:)
+    return unsupported_symbol_response(symbol) unless supports_symbol?(symbol)
+
     with_provider_response do
       throttle_request
       response = client.get("#{base_url}/time_series") do |req|
@@ -267,6 +296,17 @@ class Provider::TwelveData < Provider
 
   private
     attr_reader :api_key
+
+    def unsupported_symbol_response(symbol)
+      Provider::Response.new(
+        success?: false,
+        data: nil,
+        error: UnsupportedSymbolError.new(
+          "TwelveData does not quote listed option contract #{symbol}",
+          failure_code: :unsupported_symbol
+        )
+      )
+    end
 
     # TwelveData tags crypto symbols with `instrument_type: "Digital Currency"` and
     # `mic_code: "DIGITAL_CURRENCY"`, and returns an empty `currency` field for them.
@@ -357,7 +397,7 @@ class Provider::TwelveData < Provider
 
     def default_error_transformer(error)
       case error
-      when RateLimitError
+      when RateLimitError, UnsupportedSymbolError
         error
       when Faraday::TooManyRequestsError
         RateLimitError.new("TwelveData rate limit exceeded", details: error.response&.dig(:body))

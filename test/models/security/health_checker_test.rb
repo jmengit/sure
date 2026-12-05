@@ -286,4 +286,31 @@ class Security::HealthCheckerTest < ActiveSupport::TestCase
     hc.run_check
     assert_equal 2, @due_for_check_security.failed_fetch_count
   end
+
+  test "skips a listed option contract the provider does not quote without counting a failure" do
+    security = Security.create!(ticker: "AAPL  260116C00200000", offline: false, last_health_check_at: nil)
+
+    @provider.stubs(:supports_symbol?).with(security.ticker).returns(false)
+    @provider.expects(:fetch_security_prices).never
+
+    assert_no_difference "DebugLogEntry.count" do
+      Security::HealthChecker.new(security).run_check
+    end
+
+    security.reload
+    assert_equal 0, security.failed_fetch_count.to_i
+    assert_not security.offline?
+    assert_not_nil security.last_health_check_at
+  end
+
+  test "a provider that quotes options still records health check failures" do
+    security = Security.create!(ticker: "AAPL  260116C00200000", offline: false, last_health_check_at: nil)
+
+    @provider.stubs(:supports_symbol?).with(security.ticker).returns(true)
+    @provider.expects(:fetch_security_prices).returns(provider_error_response(StandardError.new("No prices found"))).once
+
+    Security::HealthChecker.new(security).run_check
+
+    assert_equal 1, security.reload.failed_fetch_count
+  end
 end

@@ -1004,6 +1004,65 @@ class Security::Price::ImporterTest < ActiveSupport::TestCase
     end
   end
 
+  test "skips a listed option contract the provider does not quote" do
+    security = Security.create!(ticker: "AAPL  260116C00200000")
+    provider = mock("provider")
+    provider.stubs(:supports_symbol?).with(security.ticker).returns(false)
+    provider.expects(:fetch_security_prices).never
+
+    result = nil
+    assert_no_difference "DebugLogEntry.count" do
+      result = Security::Price::Importer.new(
+        security: security,
+        security_provider: provider,
+        start_date: 2.days.ago.to_date,
+        end_date: Date.current
+      ).import_provider_prices
+    end
+
+    assert_equal 0, result
+  end
+
+  test "a listed option contract keeps its stored prices when the provider cannot quote it" do
+    security = Security.create!(ticker: "AAPL  260116C00200000")
+    Security::Price.create!(security: security, date: Date.current, price: 1.25, currency: "USD")
+
+    provider = mock("provider")
+    provider.stubs(:supports_symbol?).with(security.ticker).returns(false)
+    provider.expects(:fetch_security_prices).never
+
+    assert_no_difference "Security::Price.count" do
+      Security::Price::Importer.new(
+        security: security,
+        security_provider: provider,
+        start_date: 2.days.ago.to_date,
+        end_date: Date.current,
+        clear_cache: true
+      ).import_provider_prices
+    end
+  end
+
+  test "still syncs a listed option contract from a provider that quotes options" do
+    Security::Price.delete_all
+    security = Security.create!(ticker: "AAPL  260116C00200000")
+    provider = mock("provider")
+    provider.stubs(:supports_symbol?).with(security.ticker).returns(true)
+    provider.stubs(:fetch_security_prices).returns(provider_success_response([
+      OpenStruct.new(security: security, date: Date.current, price: 2.5, currency: "USD")
+    ]))
+
+    assert_difference "Security::Price.count", 1 do
+      Security::Price::Importer.new(
+        security: security,
+        security_provider: provider,
+        start_date: Date.current,
+        end_date: Date.current
+      ).import_provider_prices
+    end
+
+    assert_equal 2.5, Security::Price.find_by!(security: security, date: Date.current).price
+  end
+
   private
     # The most recent day matching `predicate` at least `at_least` days ago.
     def recent_day(predicate, at_least:)

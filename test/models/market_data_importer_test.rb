@@ -266,6 +266,23 @@ class MarketDataImporterTest < ActiveSupport::TestCase
     assert_equal 1, Security::Price.where(security: security, date: snapshot_start_date).count
   end
 
+  test "a listed option contract the provider does not quote is skipped end to end" do
+    security = Security.create!(ticker: "AAPL  260116C00200000", exchange_operating_mic: "XNAS")
+    family = Family.create!(name: "Smith", currency: "USD")
+    account = family.accounts.create!(name: "Brokerage", currency: "USD", balance: 0, accountable: Investment.new)
+    trade = Trade.new(security: security, qty: 1, price: 2, currency: "USD", investment_activity_label: "Buy")
+    account.entries.create!(name: "Buy option", date: 40.days.ago.to_date, amount: 200, currency: "USD", entryable: trade)
+    account.holdings.create!(security: security, date: Date.current, qty: 1, price: 2, amount: 200, currency: "USD")
+
+    @provider.stubs(:supports_symbol?).with(security.ticker).returns(false)
+    @provider.expects(:fetch_security_prices).never
+    @provider.expects(:fetch_security_info).never
+
+    assert_no_difference "DebugLogEntry.count" do
+      MarketDataImporter.new(mode: :full).import_security_prices
+    end
+  end
+
   private
     def snapshot_start_date
       MarketDataImporter::SNAPSHOT_DAYS.days.ago.to_date
